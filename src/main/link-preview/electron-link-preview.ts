@@ -1,34 +1,64 @@
 import { BrowserWindow, session, type Session } from 'electron'
 import type { LinkPreviewRequest, LinkPreviewResult } from '../../shared/browser/link-preview'
-import { browserSessionRegistry } from '../browser/sessions/profiles/browser-session-registry'
-import { linkPreviewTarget } from './link-preview-address-guard'
-import { getLinkPreview } from './link-preview'
 import { waitForPromiseWithSignal } from '../../shared/concurrency/abort-signal-reason'
+import { browserSessionRegistry } from '../browser/sessions/profiles/browser-session-registry'
+import { fetchWithElectronManualRedirects } from '../host/electron-manual-redirect-fetch'
 import { getProxySessionApplicationReadiness } from '../network/proxy-settings'
+import { isBlockedAddress, linkPreviewTarget } from './link-preview-address-guard'
+import { getLinkPreview } from './link-preview'
 
-const sessionRevisions = new WeakMap<Session, { id: number; revision: number }>()
-let nextSessionId = 0
+const observedSessions = new WeakSet<Session>()
 
-function sessionCacheScope(browserSession: Session): string {
-  let state = sessionRevisions.get(browserSession)
-  if (!state) {
-    const created = { id: ++nextSessionId, revision: 0 }
-    browserSession.cookies.on('changed', () => {
-      created.revision++
-      for (const window of BrowserWindow.getAllWindows()) {
-        if (!window.isDestroyed()) {
-          try {
-            window.webContents.send('linkPreview:sessionChanged')
-          } catch {
-            // A renderer can close while cookies change.
-          }
+function observePreviewCookies(browserSession: Session, browserProfileId: string): void {
+  if (observedSessions.has(browserSession)) {
+    return
+  }
+  observedSessions.add(browserSession)
+  browserSession.cookies.on('changed', (_event, cookie, cause, removed) => {
+    for (const window of BrowserWindow.getAllWindows()) {
+      if (!window.isDestroyed()) {
+        try {
+          window.webContents.send('linkPreview:sessionChanged', {
+            browserProfileId,
+            domain: cookie.domain ?? '',
+            path: cookie.path ?? '/',
+            secure: cookie.secure,
+            cause,
+            removed
+          })
+        } catch {
+          // A renderer can close while cookies change.
         }
       }
-    })
-    sessionRevisions.set(browserSession, created)
-    state = created
+    }
+  })
+}
+
+async function validateBrowserDestination(
+  browserSession: Session,
+  url: URL,
+  signal: AbortSignal
+): Promise<void> {
+  const ready = await waitForPromiseWithSignal(
+    Promise.resolve(getProxySessionApplicationReadiness(browserSession)),
+    signal
+  )
+  if (!ready) {
+    throw new Error('Browser proxy policy is unavailable')
   }
-  return `browser:${state.id}:${state.revision}`
+  const [route] = (
+    await waitForPromiseWithSignal(browserSession.resolveProxy(url.href), signal)
+  ).split(';')
+  if (route.trim() === 'DIRECT') {
+    // Chromium owns DNS and connections; reject known private destinations before each hop.
+    const { endpoints } = await waitForPromiseWithSignal(
+      browserSession.resolveHost(url.hostname.replace(/^\[|\]$/g, '')),
+      signal
+    )
+    if (!endpoints.length || endpoints.some(({ address }) => isBlockedAddress(address))) {
+      throw new Error('Link preview refused private browser destination')
+    }
+  }
 }
 
 export async function getElectronLinkPreview(
@@ -36,44 +66,33 @@ export async function getElectronLinkPreview(
 ): Promise<LinkPreviewResult> {
   try {
     const url = linkPreviewTarget(request.url)
-    if (!url) {
-      return { kind: 'unavailable' }
-    }
-    const partition = browserSessionRegistry.resolveKnownPartition(request.browserProfileId)
-    if (!partition) {
+    const profileId = request.browserProfileId ?? 'default'
+    const partition = browserSessionRegistry.resolveKnownPartition(profileId)
+    if (!url || !partition) {
       return { kind: 'unavailable' }
     }
     const browserSession = session.fromPartition(partition)
-    const signal = AbortSignal.timeout(5_000)
-    const beforeRequest = async (target: string): Promise<void> => {
-      const ready = await waitForPromiseWithSignal(
-        Promise.resolve(getProxySessionApplicationReadiness(browserSession)),
-        signal
-      )
-      // The guarded Node transport is direct-only; never attach a proxied session's identity to it.
-      if (
-        !ready ||
-        (await waitForPromiseWithSignal(browserSession.resolveProxy(target), signal)).trim() !==
-          'DIRECT'
-      ) {
-        throw new Error('Link preview cannot honor the browser proxy route')
-      }
-    }
-    await beforeRequest(url.href)
-    const cacheScope = sessionCacheScope(browserSession)
-    const result = await getLinkPreview(request, {
-      cacheScope,
-      beforeRequest,
-      userAgent: browserSession.getUserAgent(),
-      credentials: {
-        origin: url.origin,
-        getCookieHeader: async (target) =>
-          (await browserSession.cookies.get({ url: target }))
-            .map(({ name, value }) => `${name}=${value}`)
-            .join('; ')
+    observePreviewCookies(browserSession, profileId)
+    return await getLinkPreview(request, {
+      fetch: async (target, init) => {
+        const destination = new URL(target)
+        await validateBrowserDestination(
+          browserSession,
+          destination,
+          init.signal ?? AbortSignal.timeout(5_000)
+        )
+        return fetchWithElectronManualRedirects(
+          target,
+          {
+            ...init,
+            cache: 'no-store',
+            credentials:
+              !request.anonymous && destination.origin === url.origin ? 'include' : 'omit'
+          },
+          browserSession
+        )
       }
     })
-    return sessionCacheScope(browserSession) === cacheScope ? result : { kind: 'unavailable' }
   } catch {
     return { kind: 'unavailable' }
   }

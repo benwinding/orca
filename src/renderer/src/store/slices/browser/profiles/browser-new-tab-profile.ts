@@ -19,6 +19,9 @@ import {
 } from '../../../../../../shared/execution-host/execution-host'
 import {
   getManagedBrowserProfileOwner,
+  isManagedBrowserProfileOf,
+  managedBrowserProfileOwnerKey,
+  unadmittedBrowserPartition,
   type ManagedBrowserProfileOwner
 } from '../../../../../../shared/browser/profiles/browser-profile-scope'
 import { getRepoIdFromWorktreeId } from '../../../../../../shared/worktree/id'
@@ -27,7 +30,8 @@ import { getRepoIdFromWorktreeId } from '../../../../../../shared/worktree/id'
 export function resolveNewBrowserTabProfile(
   state: AppState,
   worktreeId: string,
-  hostId: ExecutionHostId
+  hostId: ExecutionHostId,
+  options?: { createManagedProfile?: boolean }
 ): NewBrowserTabProfile {
   const repoProfileId = getRepoBrowserProfileId(state, worktreeId, hostId)
   if (repoProfileId !== undefined) {
@@ -40,6 +44,16 @@ export function resolveNewBrowserTabProfile(
       ? getManagedBrowserProfileOwner(state.settings?.browserProfileScope, worktreeId)
       : null
   if (owner) {
+    if (options?.createManagedProfile === false) {
+      const profile = state.browserSessionProfilesByHostId[getBrowserProfileHostId(hostId)]?.find(
+        (profile) => isManagedBrowserProfileOf(profile, owner)
+      )
+      const id = profile?.id ?? managedBrowserProfileOwnerKey(owner)
+      return {
+        sessionProfileId: id,
+        sessionPartition: profile?.partition ?? unadmittedBrowserPartition(id)
+      }
+    }
     return state.ensureManagedBrowserSessionProfile(
       owner,
       managedProfileLabel(state, owner, worktreeId)

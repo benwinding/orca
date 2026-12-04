@@ -3,10 +3,7 @@ import {
   type LinkPreviewRequest,
   type LinkPreviewResult
 } from '../../shared/browser/link-preview'
-import {
-  fetchLinkPreviewResource,
-  type LinkPreviewResourceRequest
-} from './link-preview-page-fetch'
+import { fetchLinkPreviewResource, type LinkPreviewFetch } from './link-preview-page-fetch'
 import { decodeHtmlBody, readLinkPreviewMetadata } from './link-preview-page-metadata'
 
 const DEADLINE_MS = 5_000
@@ -29,11 +26,8 @@ const FAVICON_TYPES = new Set([
 ])
 const UNAVAILABLE: LinkPreviewResult = { kind: 'unavailable' }
 
-export type LinkPreviewContext = Pick<
-  LinkPreviewResourceRequest,
-  'credentials' | 'userAgent' | 'beforeRequest'
-> & {
-  cacheScope: string
+export type LinkPreviewContext = {
+  fetch: LinkPreviewFetch
 }
 
 type CacheEntry = { promise: Promise<LinkPreviewResult>; expiresAt: number; bytes: number }
@@ -64,7 +58,10 @@ export function getLinkPreview(
   if (!url) {
     return Promise.resolve(UNAVAILABLE)
   }
-  const key = `${context?.cacheScope ?? 'anonymous'}\0${url}`
+  if (context) {
+    return loadLinkPreview(url, context).catch(() => UNAVAILABLE)
+  }
+  const key = url
   const now = Date.now()
   const cached = cache.get(key)
   if (cached && cached.expiresAt > now) {
@@ -114,9 +111,7 @@ async function loadLinkPreview(
     mimeTypes: PAGE_TYPES,
     maxBytes: MAX_PAGE_BYTES,
     signal,
-    beforeRequest: context?.beforeRequest,
-    credentials: context?.credentials,
-    userAgent: context?.userAgent
+    fetch: context?.fetch
   })
   if (!page) {
     return UNAVAILABLE
@@ -177,9 +172,7 @@ async function fetchImageDataUrl(
     mimeTypes,
     maxBytes,
     signal,
-    beforeRequest: context?.beforeRequest,
-    credentials: context?.credentials,
-    userAgent: context?.userAgent
+    fetch: context?.fetch
   }).catch(() => null)
   return image && image.body.length > 0
     ? `data:${image.mimeType};base64,${image.body.toString('base64')}`

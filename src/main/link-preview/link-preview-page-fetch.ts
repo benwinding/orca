@@ -1,7 +1,6 @@
-import http from 'node:http'
-import https from 'node:https'
 import type { LookupFunction } from 'node:net'
 import { waitForPromiseWithSignal } from '../../shared/concurrency/abort-signal-reason'
+import { fetchWithPinnedAddresses } from '../host/pinned-address-fetch'
 import { guardedLookup, linkPreviewTarget } from './link-preview-address-guard'
 
 const MAX_REDIRECTS = 4
@@ -10,144 +9,123 @@ const USER_AGENT =
   'Mozilla/5.0 (compatible; OrcaLinkPreview/1.0; +https://github.com/stablyai/orca)'
 
 export type LinkPreviewResource = {
-  /** The URL that answered, after redirects. */
   url: URL
   mimeType: string
   contentType: string
   body: Buffer
 }
 
+export type LinkPreviewFetch = (url: string, init: RequestInit) => Promise<Response>
+
 export type LinkPreviewResourceRequest = {
-  /** A page keeps what it read up to the cap or `</head>`; an image over the cap is dropped. */
   kind: 'page' | 'image'
   mimeTypes: ReadonlySet<string>
   maxBytes: number
   signal: AbortSignal
   lookup?: LookupFunction
-  userAgent?: string
-  beforeRequest?: (url: string) => Promise<void>
-  credentials?: {
-    origin: string
-    getCookieHeader: (url: string) => Promise<string>
-  }
+  fetch?: LinkPreviewFetch
 }
 
-type Hop =
-  | { kind: 'redirect'; location: string }
-  | { kind: 'resource'; resource: LinkPreviewResource }
-
-/** Direct GET (the guard must see the real peer), re-guarding every redirect hop. */
+/** Anonymous Node requests pin their validated addresses; desktop supplies the browser session transport. */
 export async function fetchLinkPreviewResource(
   target: string,
   request: LinkPreviewResourceRequest
 ): Promise<LinkPreviewResource | null> {
   let url = linkPreviewTarget(target)
+  const fetch =
+    request.fetch ?? ((target, init) => fetchPublicResource(target, init, request.lookup))
   for (let redirects = 0; url; redirects++) {
-    if (request.beforeRequest) {
-      await waitForPromiseWithSignal(request.beforeRequest(url.href), request.signal)
+    const response = await fetch(url.href, {
+      signal: request.signal,
+      redirect: 'manual',
+      headers: {
+        accept: request.kind === 'page' ? 'text/html' : 'image/*',
+        ...(!request.fetch ? { 'user-agent': USER_AGENT } : {})
+      }
+    })
+    if (REDIRECT_STATUSES.has(response.status)) {
+      await response.body?.cancel()
+      const location = response.headers.get('location')
+      url = location && redirects < MAX_REDIRECTS ? linkPreviewTarget(location, url) : null
+      continue
     }
-    const cookie =
-      request.credentials?.origin === url.origin
-        ? await waitForPromiseWithSignal(
-            request.credentials.getCookieHeader(url.href),
-            request.signal
-          )
-        : ''
-    const hop = await requestOnce(url, request, cookie)
-    if (hop?.kind !== 'redirect') {
-      return hop?.resource ?? null
-    }
-    url = redirects < MAX_REDIRECTS ? linkPreviewTarget(hop.location, url) : null
+    return readResource(url, response, request)
   }
   return null
 }
 
-function requestOnce(
+async function fetchPublicResource(
+  target: string,
+  init: RequestInit,
+  lookup: LookupFunction = guardedLookup
+): Promise<Response> {
+  const hostname = new URL(target).hostname.replace(/^\[|\]$/g, '')
+  const endpoints = await waitForPromiseWithSignal(
+    new Promise<{ address: string }[]>((resolve, reject) => {
+      lookup(hostname, { all: true }, (error, addresses) => {
+        if (error) {
+          reject(error)
+        } else if (Array.isArray(addresses)) {
+          resolve(addresses)
+        } else {
+          reject(new Error('Missing link preview addresses'))
+        }
+      })
+    }),
+    init.signal ?? undefined
+  )
+  return fetchWithPinnedAddresses(target, init, endpoints)
+}
+
+async function readResource(
   url: URL,
-  request: LinkPreviewResourceRequest,
-  cookie: string
-): Promise<Hop | null> {
-  return new Promise((resolve) => {
-    let settled = false
-    const settle = (hop: Hop | null): void => {
-      if (!settled) {
-        settled = true
-        resolve(hop)
+  response: Response,
+  request: LinkPreviewResourceRequest
+): Promise<LinkPreviewResource | null> {
+  const contentType = response.headers.get('content-type') ?? ''
+  const mimeType = contentType.split(';')[0].trim().toLowerCase()
+  if (
+    !response.ok ||
+    !request.mimeTypes.has(mimeType) ||
+    (request.kind === 'image' && Number(response.headers.get('content-length')) > request.maxBytes)
+  ) {
+    await response.body?.cancel()
+    return null
+  }
+  if (!response.body) {
+    return null
+  }
+  const reader = response.body.getReader()
+  const chunks: Buffer[] = []
+  let size = 0
+  let headTail = ''
+  try {
+    while (true) {
+      const { done, value } = await waitForPromiseWithSignal(reader.read(), request.signal)
+      if (done) {
+        break
+      }
+      const chunk = Buffer.from(value)
+      const remaining = request.maxBytes - size
+      if (chunk.length > remaining) {
+        if (request.kind === 'image') {
+          return null
+        }
+        chunks.push(chunk.subarray(0, remaining))
+        break
+      }
+      chunks.push(chunk)
+      size += chunk.length
+      if (request.kind === 'page') {
+        const window = headTail + chunk.toString('latin1')
+        if (/<\/head\s*>/i.test(window)) {
+          break
+        }
+        headTail = window.slice(-8)
       }
     }
-    const client = url.protocol === 'https:' ? https : http
-    const outgoing = client.get(
-      url,
-      {
-        agent: false,
-        lookup: request.lookup ?? guardedLookup,
-        signal: request.signal,
-        headers: {
-          accept: request.kind === 'page' ? 'text/html' : 'image/*',
-          'user-agent': request.userAgent ?? USER_AGENT,
-          ...(cookie ? { cookie } : {})
-        }
-      },
-      (response) => {
-        const status = response.statusCode ?? 0
-        const contentType = response.headers['content-type'] ?? ''
-        const mimeType = contentType.split(';')[0].trim().toLowerCase()
-        const declaredBytes = Number(response.headers['content-length'])
-        const location = response.headers.location
-        if (REDIRECT_STATUSES.has(status) || status < 200 || status >= 300) {
-          response.destroy()
-          settle(REDIRECT_STATUSES.has(status) && location ? { kind: 'redirect', location } : null)
-          return
-        }
-        if (
-          !request.mimeTypes.has(mimeType) ||
-          (request.kind === 'image' && declaredBytes > request.maxBytes)
-        ) {
-          response.destroy()
-          settle(null)
-          return
-        }
-        const chunks: Buffer[] = []
-        let size = 0
-        let headTail = ''
-        const finish = (): void => {
-          response.destroy()
-          settle({
-            kind: 'resource',
-            resource: { url, mimeType, contentType, body: Buffer.concat(chunks) }
-          })
-        }
-        response.on('data', (chunk: Buffer) => {
-          if (settled) {
-            return
-          }
-          size += chunk.length
-          if (size > request.maxBytes) {
-            if (request.kind === 'image') {
-              response.destroy()
-              settle(null)
-              return
-            }
-            chunks.push(chunk.subarray(0, chunk.length - (size - request.maxBytes)))
-            finish()
-            return
-          }
-          chunks.push(chunk)
-          if (request.kind === 'page') {
-            // Only the new chunk plus a short carry is searched, so the scan stays linear.
-            const window = headTail + chunk.toString('latin1')
-            if (/<\/head\s*>/i.test(window)) {
-              finish()
-              return
-            }
-            headTail = window.slice(-8)
-          }
-        })
-        response.on('end', finish)
-        response.on('error', () => settle(null))
-        response.on('close', () => settle(null))
-      }
-    )
-    outgoing.on('error', () => settle(null))
-  })
+    return { url, contentType, mimeType, body: Buffer.concat(chunks) }
+  } finally {
+    await reader.cancel().catch(() => {})
+  }
 }

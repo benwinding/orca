@@ -38,9 +38,10 @@ function createPartitionResolver(
 export function resolveBrowserLinkSession(
   state: AppState,
   worktreeId: string,
-  hostId: ExecutionHostId
+  hostId: ExecutionHostId,
+  options?: { createManagedProfile?: boolean }
 ): { sessionProfileId: string | null; sessionPartition: string | null } {
-  const profile = resolveNewBrowserTabProfile(state, worktreeId, hostId)
+  const profile = resolveNewBrowserTabProfile(state, worktreeId, hostId, options)
   return {
     sessionProfileId: profile.sessionProfileId,
     sessionPartition: createPartitionResolver(state, hostId)(

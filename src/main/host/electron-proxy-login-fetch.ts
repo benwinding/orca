@@ -1,5 +1,5 @@
 import { Readable, Writable } from 'node:stream'
-import { net, type Session } from 'electron'
+import { net, type ClientRequest, type Session } from 'electron'
 import { getElectronProxyCredentialsForChallenge } from '../network/electron-proxy-credentials'
 
 const NULL_BODY_STATUSES = [101, 204, 205, 304]
@@ -25,6 +25,21 @@ function toWebBody(response: Readable): ReadableStream<Uint8Array> {
 
 function abortReason(signal: AbortSignal): unknown {
   return signal.reason ?? new DOMException('The operation was aborted.', 'AbortError')
+}
+
+export function attachElectronProxyLogin(native: ClientRequest, proxySession: Session): void {
+  let challenged = false
+  native.on('login', (authInfo, callback) => {
+    const credentials = challenged
+      ? null
+      : getElectronProxyCredentialsForChallenge(proxySession, authInfo)
+    challenged = true
+    if (credentials) {
+      callback(credentials.username, credentials.password)
+    } else {
+      callback()
+    }
+  })
 }
 
 /** Mirror Electron net.fetch with proxy login support; its internal request cancels challenges without a listener. */
@@ -58,19 +73,7 @@ export function fetchWithProxyLogin(request: Request, proxySession: Session): Pr
       },
       { once: true }
     )
-    let challenged = false
-    native.on('login', (authInfo, callback) => {
-      // A repeat challenge means the proxy rejected the credentials; cancel rather than loop.
-      const credentials = challenged
-        ? null
-        : getElectronProxyCredentialsForChallenge(proxySession, authInfo)
-      challenged = true
-      if (credentials) {
-        callback(credentials.username, credentials.password)
-      } else {
-        callback()
-      }
-    })
+    attachElectronProxyLogin(native, proxySession)
     native.on('response', (response) => {
       if (aborted) {
         return

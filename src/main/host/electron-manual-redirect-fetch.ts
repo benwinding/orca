@@ -1,5 +1,6 @@
 import { Readable } from 'node:stream'
 import { net, type ClientRequest, type Session } from 'electron'
+import { attachElectronProxyLogin } from './electron-proxy-login-fetch'
 
 const NULL_BODY_STATUSES = new Set([101, 204, 205, 304])
 
@@ -37,20 +38,32 @@ export function fetchWithElectronManualRedirects(
       url,
       method: 'GET',
       redirect: 'manual',
-      credentials: 'omit',
+      cache: init.cache,
+      credentials: init.credentials ?? 'omit',
       ...(session ? { session } : {})
     })
+    if (session) {
+      attachElectronProxyLogin(request, session)
+    }
+    for (const [name, value] of new Headers(init.headers)) {
+      request.setHeader(name, value)
+    }
     const fail = (error: unknown): void => {
       request.abort()
       reject(error)
     }
-    signal?.addEventListener('abort', () => fail(signal.reason), { once: true })
+    const abort = (): void => fail(signal?.reason)
+    signal?.addEventListener('abort', abort, { once: true })
+    request.once('close', () => signal?.removeEventListener('abort', abort))
     request.on('redirect', (statusCode, _method, redirectUrl, responseHeaders) => {
       try {
-        const headers = new Headers({ location: redirectUrl })
+        const headers = new Headers()
         for (const [key, values] of Object.entries(responseHeaders)) {
-          headers.set(key, values.join(', '))
+          for (const value of values) {
+            headers.append(key, value)
+          }
         }
+        headers.set('location', redirectUrl)
         resolve(new Response(null, { headers, status: statusCode }))
         request.abort()
       } catch (error) {
@@ -65,11 +78,17 @@ export function fetchWithElectronManualRedirects(
       try {
         const headers = new Headers()
         for (const [key, value] of Object.entries(response.headers)) {
-          headers.set(key, Array.isArray(value) ? value.join(', ') : value)
+          for (const entry of Array.isArray(value) ? value : [value]) {
+            headers.append(key, entry)
+          }
         }
         const body = NULL_BODY_STATUSES.has(response.statusCode) ? null : webBody(response, request)
         // Caller deadlines and late errors must also end stalled bodies.
-        signal?.addEventListener('abort', () => response.destroy(signal.reason), { once: true })
+        const abortBody = (): void => {
+          response.destroy(signal?.reason)
+        }
+        signal?.addEventListener('abort', abortBody, { once: true })
+        response.once('close', () => signal?.removeEventListener('abort', abortBody))
         request.on('error', (error) => response.destroy(error))
         resolve(new Response(body, { headers, status: response.statusCode }))
         if (!body) {

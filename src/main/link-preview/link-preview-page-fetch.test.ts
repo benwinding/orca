@@ -4,23 +4,11 @@ import { once } from 'node:events'
 import { expect, it } from 'vitest'
 import { fetchLinkPreviewResource } from './link-preview-page-fetch'
 
-it('sends URL-scoped cookies on same-origin hops but never to redirected or embedded origins', async () => {
-  const received: {
-    host: string | undefined
-    path: string | undefined
-    cookie: string | undefined
-  }[] = []
+it('refuses private redirect destinations before either transport can request them', async () => {
+  const received: (string | undefined)[] = []
   const server = http.createServer((request, response) => {
-    received.push({ host: request.headers.host, path: request.url, cookie: request.headers.cookie })
-    if (request.url === '/start') {
-      response.writeHead(302, { location: '/private/page' }).end()
-    } else if (request.url === '/private/page') {
-      response.writeHead(302, { location: `http://other.test:${port}/end` }).end()
-    } else {
-      response
-        .writeHead(200, { 'content-type': 'text/html' })
-        .end('<head><title>Done</title></head>')
-    }
+    received.push(request.url)
+    response.writeHead(302, { location: `http://127.0.0.1:${port}/private` }).end()
   })
   server.listen(0, '127.0.0.1')
   await once(server, 'listening')
@@ -29,7 +17,6 @@ it('sends URL-scoped cookies on same-origin hops but never to redirected or embe
     throw new Error('Expected a TCP listener')
   }
   const { port } = address
-  const origin = `http://signed-in.test:${port}`
   const lookup: LookupFunction = (_hostname, options, callback) => {
     if (options.all) {
       callback(null, [{ address: '127.0.0.1', family: 4 }])
@@ -42,43 +29,25 @@ it('sends URL-scoped cookies on same-origin hops but never to redirected or embe
     mimeTypes: new Set(['text/html']),
     maxBytes: 1024,
     signal: AbortSignal.timeout(5_000),
-    lookup,
-    credentials: {
-      origin,
-      getCookieHeader: async (url: string) =>
-        new URL(url).pathname.startsWith('/private/')
-          ? 'session=secret; path-cookie=private'
-          : 'session=secret'
-    }
+    lookup
   }
   try {
-    const page = await fetchLinkPreviewResource(`${origin}/start`, options)
-    expect(page?.body.toString()).toBe('<head><title>Done</title></head>')
-    await fetchLinkPreviewResource(`http://other.test:${port}/image`, options)
-    expect(received).toEqual([
-      { host: `signed-in.test:${port}`, path: '/start', cookie: 'session=secret' },
-      {
-        host: `signed-in.test:${port}`,
-        path: '/private/page',
-        cookie: 'session=secret; path-cookie=private'
-      },
-      { host: `other.test:${port}`, path: '/end', cookie: undefined },
-      { host: `other.test:${port}`, path: '/image', cookie: undefined }
-    ])
-    received.length = 0
-    await expect(
-      fetchLinkPreviewResource(`${origin}/start`, {
+    expect(await fetchLinkPreviewResource(`http://public.test:${port}/start`, options)).toBeNull()
+    const fetched: string[] = []
+    expect(
+      await fetchLinkPreviewResource('https://public.test/start', {
         ...options,
-        beforeRequest: async (url) => {
-          if (new URL(url).pathname === '/private/page') {
-            throw new Error('Proxy route required')
-          }
+        fetch: async (url) => {
+          fetched.push(url)
+          return new Response(null, {
+            status: 302,
+            headers: { location: 'http://127.0.0.1/private' }
+          })
         }
       })
-    ).rejects.toThrow('Proxy route required')
-    expect(received).toEqual([
-      { host: `signed-in.test:${port}`, path: '/start', cookie: 'session=secret' }
-    ])
+    ).toBeNull()
+    expect(received).toEqual(['/start'])
+    expect(fetched).toEqual(['https://public.test/start'])
   } finally {
     server.closeAllConnections()
     await new Promise<void>((resolve, reject) =>

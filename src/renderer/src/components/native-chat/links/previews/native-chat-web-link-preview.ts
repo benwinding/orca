@@ -39,6 +39,10 @@ export async function loadWebLinkPreview(
   if (target.kind === 'unavailable') {
     return null
   }
+  if (target.kind === 'anonymous') {
+    const result = await window.api.linkPreview.get({ url, anonymous: true })
+    return result.kind === 'page' ? result.preview : null
+  }
   const result =
     target.kind === 'desktop'
       ? await window.api.linkPreview.get({ url, browserProfileId: target.profileId })

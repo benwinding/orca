@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useAppStore } from '@/store'
 import type { LinkPreview } from '../../../../../../shared/browser/link-preview'
+import { linkPreviewCookieAppliesToUrl } from '../../../../../../shared/browser/link-preview-cookie-scope'
 import type { HoverPreviewState } from './use-native-chat-hover-preview'
 import { loadWebLinkPreview } from './native-chat-web-link-preview'
 import {
@@ -18,12 +19,9 @@ export function useNativeChatWebLinkPreview(
   useEffect(() => {
     let generation = 0
     let targetKey: string | null = null
-    let resolving = false
-    const refresh = (force = false): void => {
-      if (resolving) {
-        return
-      }
-      resolving = true
+    let currentTarget: WebLinkPreviewTarget = { kind: 'unavailable' }
+    let loading = false
+    const refresh = (): void => {
       let target: WebLinkPreviewTarget
       try {
         target = resolveWebLinkPreviewTarget(useAppStore.getState(), {
@@ -33,34 +31,51 @@ export function useNativeChatWebLinkPreview(
         })
       } catch {
         target = { kind: 'unavailable' }
-      } finally {
-        resolving = false
       }
       const key = JSON.stringify(target)
-      if (!force && key === targetKey) {
+      if (key === targetKey) {
         return
       }
       targetKey = key
-      const current = ++generation
+      currentTarget = target
+      generation += 1
+      const current = generation
+      loading = true
       setState({ status: 'loading' })
       void loadWebLinkPreview(url, target).then(
         (value) => {
           if (current === generation) {
+            loading = false
             setState(value ? { status: 'ready', value } : { status: 'failed' })
           }
         },
         () => {
           if (current === generation) {
+            loading = false
             setState({ status: 'failed' })
           }
         }
       )
     }
-    const unsubscribeCookies = window.api.linkPreview.onSessionChanged(() => refresh(true))
+    const unsubscribeCookies = window.api.linkPreview.onSessionChanged((change) => {
+      if (
+        currentTarget.kind === 'desktop' &&
+        (currentTarget.profileId ?? 'default') === change.browserProfileId &&
+        linkPreviewCookieAppliesToUrl(change, new URL(url))
+      ) {
+        // Chromium may refresh cookies while answering; removals still cancel signed-out requests.
+        if (loading && (!change.removed || change.cause === 'overwrite')) {
+          return
+        }
+        generation += 1
+        loading = false
+        setState({ status: 'failed' })
+      }
+    })
     const unsubscribeStore = useAppStore.subscribe(() => refresh())
     refresh()
     return () => {
-      generation++
+      generation += 1
       unsubscribeCookies()
       unsubscribeStore()
     }

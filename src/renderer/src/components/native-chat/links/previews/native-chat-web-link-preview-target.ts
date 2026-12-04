@@ -1,7 +1,7 @@
 import { isWebClientLocation } from '@/app-shell/platform/web-client-location'
 import { resolveBrowserLinkSession } from '@/lib/browser/navigation/browser-link-session'
 import { resolveOwnerOrLocal } from '@/lib/workspace/ownership/worktree-runtime-owner'
-import { getClientCreationActionPolicy } from '@/lib/workspace/creation/surface-policy/client-creation-action-policy'
+import { getWorkspaceClientCreationActionPolicy } from '@/lib/workspace/creation/surface-policy/client-creation-action-policy'
 import { getDefaultBrowserProfileForHost } from '@/store/slices/browser/hosts/browser-host-state'
 import type { AppState } from '@/store/types'
 import {
@@ -23,9 +23,10 @@ export type WebLinkPreviewTarget =
       orcaProfileId: string | null
     }
   | { kind: 'runtime'; environmentId: string | null }
+  | { kind: 'anonymous' }
   | { kind: 'unavailable' }
 
-/** Runs outside render because the normal link resolver can materialize a workspace-scoped profile. */
+/** Hovering selects existing browser profiles without creating one. */
 export function resolveWebLinkPreviewTarget(
   state: AppState,
   source: WebLinkPreviewSource
@@ -54,15 +55,25 @@ export function resolveWebLinkPreviewTarget(
     }
     remote = { kind: 'runtime', environmentId }
     // A desktop cookie jar cannot stand in for an SSH-routed or server-hosted browser session.
-    const browser = getClientCreationActionPolicy(state, source.worktreeId)['managed-browser']
+    const browser = getWorkspaceClientCreationActionPolicy(state, source.worktreeId)[
+      'managed-browser'
+    ]
     if (
       owner.owner.at !== LOCAL_EXECUTION_HOST_ID ||
       (environmentId && (browser.state !== 'enabled' || browser.provider !== 'local-client'))
     ) {
-      return environmentId ? remote : { kind: 'unavailable' }
+      return environmentId ? remote : { kind: 'anonymous' }
     }
-    const profile = resolveBrowserLinkSession(state, source.worktreeId, LOCAL_EXECUTION_HOST_ID)
-    if (!profile.sessionPartition) {
+    const profile = resolveBrowserLinkSession(state, source.worktreeId, LOCAL_EXECUTION_HOST_ID, {
+      createManagedProfile: false
+    })
+    if (
+      !profile.sessionPartition ||
+      (profile.sessionProfileId &&
+        !state.browserSessionProfilesByHostId[LOCAL_EXECUTION_HOST_ID]?.some(
+          (candidate) => candidate.id === profile.sessionProfileId
+        ))
+    ) {
       return { kind: 'unavailable' }
     }
     return {
