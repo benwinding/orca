@@ -434,9 +434,6 @@
   "auto.components.TaskPage.linearEmptyUnfilteredScope": {
     "ko": "이 워크스페이스 범위에 이슈가 없습니다. 검색하거나 팀을 조정해 보세요."
   },
-  "auto.components.Terminal.5b2c1a9e44": {
-    "ko": "에이전트 CLI를 찾지 못했습니다. 하나를 설치하거나 설정에서 기본 에이전트를 선택하세요."
-  },
   "auto.components.Terminal.e57db40c11": {
     "ko": "{{value0}} 실행 명령을 만들 수 없습니다."
   },

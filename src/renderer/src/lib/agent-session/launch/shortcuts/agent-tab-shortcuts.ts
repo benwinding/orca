@@ -90,6 +90,7 @@ export async function resolveDefaultAgentForWorktreeNewTab(
   worktreeId: string
 ): Promise<TuiAgent | null> {
   const workspace = worktreeLaunchWorkspace(worktreeId)
+  let preferencesAvailable = false
   const { detected: detectedAgentIds } = await acquireAgentLaunchChoices(
     workspace,
     async () => {
@@ -97,9 +98,7 @@ export async function resolveDefaultAgentForWorktreeNewTab(
         loadDetectedAgentsForWorktree(getState(), worktreeId),
         ensureAgentLaunchPreferences(getState(), workspace, undefined, { fresh: true })
       ])
-      if (isInheritedAgentLaunchPreferences(preferences)) {
-        throw new Error('agent_launch_preferences_unavailable')
-      }
+      preferencesAvailable = !isInheritedAgentLaunchPreferences(preferences)
       return detected
     },
     undefined,
@@ -109,8 +108,8 @@ export async function resolveDefaultAgentForWorktreeNewTab(
   // Why: preferences may change while the host answers; pick with the current ones.
   const state = getState()
   const preferences = readAgentLaunchPreferencesForWorktree(state, worktreeId)
-  if (isInheritedAgentLaunchPreferences(preferences)) {
-    throw new Error('agent_launch_preferences_unavailable')
+  if (!preferencesAvailable || isInheritedAgentLaunchPreferences(preferences)) {
+    return null
   }
   return resolveDefaultAgentForNewTab({
     ...preferences,

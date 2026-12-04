@@ -13,6 +13,7 @@ test.use({ launchEnv: getGoldenStubAgentLaunchEnv() })
 test('new-agent shortcut follows a changed host default without reopening the menu @golden', async ({
   orcaPage
 }, testInfo) => {
+  // Two isolated Electron clients must finish cold startup and pairing before the shortcut check.
   test.setTimeout(180_000)
   const worktreeId = await orcaPage.evaluate(async () => {
     const store = window.__store!

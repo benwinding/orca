@@ -14,6 +14,13 @@ import {
 import type { TerminalAgentTabShortcut } from './terminal-agent-tab-shortcut'
 import { AgentLaunchChoiceCancelled } from '@/lib/agent-session/launch/inventory/host-chat-program-acquisition'
 
+function defaultAgentUnavailableMessage(): string {
+  return translate(
+    'agentLaunch.defaultUnavailable',
+    'Could not resolve this workspace’s default agent. Try again or choose an agent from the New Tab menu.'
+  )
+}
+
 function launchAgentTab(
   worktreeId: string,
   agent: TuiAgent,
@@ -62,12 +69,7 @@ export function launchAgentTabShortcut(
       }
       context.focusIntent.cancel()
       if (targetCurrent) {
-        toast.message(
-          translate(
-            'auto.components.Terminal.5b2c1a9e44',
-            'No agent CLI detected — install one or pick a default agent in Settings.'
-          )
-        )
+        toast.message(defaultAgentUnavailableMessage())
       }
     })
     .catch((error: unknown) => {
@@ -77,12 +79,7 @@ export function launchAgentTabShortcut(
         !(error instanceof AgentLaunchChoiceCancelled) &&
         !(error instanceof Error && error.name === 'AbortError')
       ) {
-        toast.error(
-          translate(
-            'agentLaunch.defaultUnavailable',
-            'Could not resolve this workspace’s default agent. Try again or choose an agent from the New Tab menu.'
-          )
-        )
+        toast.error(defaultAgentUnavailableMessage())
       }
     })
     .finally(() => {
