@@ -5,7 +5,6 @@ import {
 } from '../../shared/browser/link-preview'
 import {
   fetchLinkPreviewResource,
-  type LinkPreviewResource,
   type LinkPreviewResourceRequest
 } from './link-preview-page-fetch'
 import { decodeHtmlBody, readLinkPreviewMetadata } from './link-preview-page-metadata'
@@ -32,7 +31,6 @@ const UNAVAILABLE: LinkPreviewResult = { kind: 'unavailable' }
 
 export type LinkPreviewContext = Pick<LinkPreviewResourceRequest, 'credentials' | 'userAgent'> & {
   cacheScope: string
-  page?: LinkPreviewResource
 }
 
 type CacheEntry = { promise: Promise<LinkPreviewResult>; expiresAt: number; bytes: number }
@@ -108,27 +106,18 @@ async function loadLinkPreview(
   context?: LinkPreviewContext
 ): Promise<LinkPreviewResult> {
   const signal = AbortSignal.timeout(DEADLINE_MS)
-  const page =
-    context?.page ??
-    (await fetchLinkPreviewResource(url, {
-      kind: 'page',
-      mimeTypes: PAGE_TYPES,
-      maxBytes: MAX_PAGE_BYTES,
-      signal,
-      credentials: context?.credentials,
-      userAgent: context?.userAgent
-    }))
+  const page = await fetchLinkPreviewResource(url, {
+    kind: 'page',
+    mimeTypes: PAGE_TYPES,
+    maxBytes: MAX_PAGE_BYTES,
+    signal,
+    credentials: context?.credentials,
+    userAgent: context?.userAgent
+  })
   if (!page) {
     return UNAVAILABLE
   }
   const metadata = readLinkPreviewMetadata(decodeHtmlBody(page.body, page.contentType), page.url)
-  if (
-    page.url.hostname.endsWith('.cloudflareaccess.com') ||
-    page.url.pathname.startsWith('/cdn-cgi/access/login') ||
-    (page.url.href !== url && /\/(?:login|log-in|signin|sign-in)(?:\/|$)/i.test(page.url.pathname))
-  ) {
-    return UNAVAILABLE
-  }
   if (!metadata.title && !metadata.description) {
     return UNAVAILABLE
   }

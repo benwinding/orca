@@ -7,7 +7,7 @@ import {
 import { createHoverPreviewCache } from './native-chat-hover-preview-cache'
 
 const previews = createHoverPreviewCache<LinkPreview>({
-  // Main owns freshness, including browser sign-in and rendered-page changes.
+  // Main owns freshness, including browser sign-in changes.
   freshMs: 0,
   maxEntries: 200,
   // Preview images are kept as data URLs; bound their total, not just their count.
