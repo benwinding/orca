@@ -14,17 +14,14 @@ import { workspaceKindForWorktreeId } from '../../../../shared/agent-launch/cont
 import { getRuntimeEnvironmentRevision } from '@/runtime/rpc/environment-revisions/runtime-environment-revision'
 import {
   type AgentLaunchPreferences,
-  type Snapshot,
-  current,
   resource,
   acquire,
+  ensureHostAgentLaunchPreferences,
   snapshotKey,
   cachedSnapshot,
   effectiveAgentLaunchPreferences,
   isInheritedAgentLaunchPreferences
 } from './host-agent-launch-preferences-resource'
-
-const cancelled = (): DOMException => new DOMException('Agent preferences cancelled', 'AbortError')
 
 function preferencesForWorkspace(state: AppState, workspace: ProspectiveWorkspace) {
   const desktop: AgentLaunchPreferences = {
@@ -75,37 +72,16 @@ export function readAgentLaunchPreferencesForWorktree(
 export async function ensureAgentLaunchPreferences(
   state: AppState,
   workspace: ProspectiveWorkspace,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  options?: { fresh?: boolean }
 ): Promise<AgentLaunchPreferences> {
-  if (signal?.aborted) {
-    throw cancelled()
-  }
+  signal?.throwIfAborted()
   const { desktop, owner } = preferencesForWorkspace(state, workspace)
   if (!owner) {
     return desktop
   }
-  const entry = resource(owner)
-  const { promise, resolve, reject } = Promise.withResolvers<Snapshot>()
-  const listener = (): void => {
-    if (signal?.aborted || !current(entry)) {
-      reject(cancelled())
-    } else if (entry.snapshot !== null) {
-      resolve(entry.snapshot)
-    }
-  }
-  const release = acquire(entry, listener, false)
-  signal?.addEventListener('abort', listener, { once: true })
-  try {
-    listener()
-    const snapshot = await promise
-    if (signal?.aborted || !current(entry)) {
-      throw cancelled()
-    }
-    return effectiveAgentLaunchPreferences(owner, desktop, snapshot)
-  } finally {
-    signal?.removeEventListener('abort', listener)
-    release()
-  }
+  const snapshot = await ensureHostAgentLaunchPreferences(owner, signal, options)
+  return effectiveAgentLaunchPreferences(owner, desktop, snapshot)
 }
 
 // Takes the whole subscription so contact/open stay inputs; React Compiler keys a callback on the fields it reads.
@@ -128,7 +104,7 @@ function subscribeHostPreferences(
       runtimeId: subscription.runtimeId ?? undefined
     }),
     listener,
-    true
+    'observe'
   )
 }
 

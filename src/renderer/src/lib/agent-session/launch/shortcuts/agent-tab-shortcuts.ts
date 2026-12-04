@@ -22,6 +22,7 @@ import {
   ensureAgentLaunchPreferences,
   readAgentLaunchPreferencesForWorktree
 } from '@/runtime/agent-launch-settings/use-host-agent-launch-preferences'
+import { isInheritedAgentLaunchPreferences } from '@/runtime/agent-launch-settings/host-agent-launch-preferences-resource'
 
 export type BoundAgentTabAction = {
   agent: TuiAgent
@@ -88,14 +89,31 @@ export async function resolveDefaultAgentForWorktreeNewTab(
   getState: () => AppState,
   worktreeId: string
 ): Promise<TuiAgent | null> {
+  const workspace = worktreeLaunchWorkspace(worktreeId)
   const { detected: detectedAgentIds } = await acquireAgentLaunchChoices(
-    worktreeLaunchWorkspace(worktreeId),
-    () => loadDetectedAgentsForWorktree(getState(), worktreeId)
+    workspace,
+    async () => {
+      const [detected, preferences] = await Promise.all([
+        loadDetectedAgentsForWorktree(getState(), worktreeId),
+        ensureAgentLaunchPreferences(getState(), workspace, undefined, { fresh: true })
+      ])
+      if (isInheritedAgentLaunchPreferences(preferences)) {
+        throw new Error('agent_launch_preferences_unavailable')
+      }
+      return detected
+    },
+    undefined,
+    false,
+    getState
   )
   // Why: preferences may change while the host answers; pick with the current ones.
   const state = getState()
+  const preferences = readAgentLaunchPreferencesForWorktree(state, worktreeId)
+  if (isInheritedAgentLaunchPreferences(preferences)) {
+    throw new Error('agent_launch_preferences_unavailable')
+  }
   return resolveDefaultAgentForNewTab({
-    ...readAgentLaunchPreferencesForWorktree(state, worktreeId),
+    ...preferences,
     detectedAgentIds,
     chatIn: { store: state, worktreeId }
   })

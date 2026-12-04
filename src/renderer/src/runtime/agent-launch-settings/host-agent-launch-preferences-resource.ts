@@ -29,6 +29,7 @@ type Resource = {
   owner: AgentLaunchSettingsOwner
   answer: Snapshot | null
   snapshot: Snapshot | null
+  readResult: { snapshot: Snapshot } | null
   controller: AbortController | null
   deadline?: ReturnType<typeof setTimeout>
   holders: Set<() => void>
@@ -102,12 +103,14 @@ function refresh(entry: Resource): void {
               agentPermissionOverrides: settings.agentPermissionOverrides
             }
           : (entry.answer ?? 'inherited')
+        entry.readResult = { snapshot: settings ? entry.answer : 'inherited' }
         settle(entry, entry.answer)
       }
     },
     () => {
       if (live()) {
         entry.controller = null
+        entry.readResult = { snapshot: 'inherited' }
         settle(entry, entry.answer ?? 'inherited')
       }
     }
@@ -115,8 +118,12 @@ function refresh(entry: Resource): void {
 }
 subscribeHostAgentLaunchSettings((owner) => {
   const entry = snapshotByEnvironment.get(owner.environmentId)
-  if (entry && entry.owner.pairingRevision === owner.pairingRevision && entry.holders.size) {
-    refresh(entry)
+  if (entry && entry.owner.pairingRevision === owner.pairingRevision) {
+    if (entry.holders.size) {
+      refresh(entry)
+    } else {
+      forget(owner.environmentId)
+    }
   }
 })
 
@@ -134,15 +141,23 @@ export function resource(owner: AgentLaunchSettingsOwner): Resource {
     owner,
     answer: null,
     snapshot: null,
+    readResult: null,
     controller: null,
     holders: new Set()
   }
   snapshotByEnvironment.set(owner.environmentId, entry)
   return entry
 }
-export function acquire(entry: Resource, listener: () => void, observe: boolean): () => void {
+export function acquire(
+  entry: Resource,
+  listener: () => void,
+  mode: 'cached' | 'observe' | 'refresh'
+): () => void {
   entry.holders.add(listener)
-  if (!entry.controller && (observe || entry.snapshot === null)) {
+  if (
+    mode === 'refresh' ||
+    (!entry.controller && (mode === 'observe' || entry.snapshot === null))
+  ) {
     refresh(entry)
   }
   return () => {
@@ -163,6 +178,49 @@ export function snapshotKey(
   runtimeId: string | null | undefined
 ): string {
   return JSON.stringify([environmentId, pairingRevision, runtimeId])
+}
+
+export async function ensureHostAgentLaunchPreferences(
+  owner: AgentLaunchSettingsOwner,
+  signal?: AbortSignal,
+  options?: { fresh?: boolean }
+): Promise<Snapshot> {
+  const cancelled = (): DOMException =>
+    new DOMException('Agent preferences cancelled', 'AbortError')
+  if (signal?.aborted) {
+    throw cancelled()
+  }
+  const entry = resource(owner)
+  const previousRead = entry.readResult
+  const { promise, resolve, reject } = Promise.withResolvers<Snapshot>()
+  const listener = (): void => {
+    if (signal?.aborted || !current(entry)) {
+      reject(cancelled())
+    } else {
+      // Launches need a new answer; the menu may keep showing its last good one during a refresh.
+      const snapshot = options?.fresh
+        ? entry.readResult !== previousRead
+          ? entry.readResult?.snapshot
+          : null
+        : entry.snapshot
+      if (snapshot != null) {
+        resolve(snapshot)
+      }
+    }
+  }
+  const release = acquire(entry, listener, options?.fresh ? 'refresh' : 'cached')
+  signal?.addEventListener('abort', listener, { once: true })
+  try {
+    listener()
+    const snapshot = await promise
+    if (signal?.aborted || !current(entry)) {
+      throw cancelled()
+    }
+    return snapshot
+  } finally {
+    signal?.removeEventListener('abort', listener)
+    release()
+  }
 }
 
 export function cachedSnapshot(environmentId: string | undefined, key: string): Snapshot | null {

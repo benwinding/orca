@@ -12,7 +12,9 @@ export async function explainCommitWithDefaultAgent(
   item: GitHistoryItem
 ): Promise<void> {
   const detectionTarget = getDetectionTargetIdentityForWorktree(useAppStore.getState(), worktreeId)
-  const agent = await resolveDefaultAgentForWorktreeNewTab(useAppStore.getState, worktreeId)
+  const agent = await resolveDefaultAgentForWorktreeNewTab(useAppStore.getState, worktreeId).catch(
+    () => null
+  )
   // The agent belongs to the detected host; abort if the workspace moved.
   if (
     getDetectionTargetIdentityForWorktree(useAppStore.getState(), worktreeId) !== detectionTarget

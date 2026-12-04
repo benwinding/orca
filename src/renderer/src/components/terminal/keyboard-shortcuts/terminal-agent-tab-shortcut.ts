@@ -7,6 +7,7 @@ import { useAppStore } from '../../../store/index'
 import type { AppState } from '../../../store/types'
 import { readDetectedAgentsForWorktree } from '@/lib/agent-session/launch/inventory/agent-detection-target-inventory'
 import { readAgentLaunchPreferencesForWorktree } from '@/runtime/agent-launch-settings/use-host-agent-launch-preferences'
+import { isInheritedAgentLaunchPreferences } from '@/runtime/agent-launch-settings/host-agent-launch-preferences-resource'
 import {
   listBoundAgentTabActions,
   resolveDefaultAgentForNewTab,
@@ -18,7 +19,7 @@ import { worktreeLaunchWorkspace } from '@/lib/agent-session/launch/routing/agen
 export type TerminalAgentTabShortcut = {
   actionId: KeybindingActionId | null
   agent: TuiAgent | null
-  /** Set when the cached list has no usable agent; settles once the workspace's host answers. */
+  /** Default-agent launches wait for the workspace's current host preferences and inventory. */
   pendingAgent?: Promise<TuiAgent | null>
 }
 
@@ -43,6 +44,9 @@ export function readAgentTabShortcutActions(
 /** The agent New Agent opens right now, or null while the workspace's host hasn't answered. */
 export function readNewAgentTabDefault(state: AppState, worktreeId: string): TuiAgent | null {
   const preferences = readAgentLaunchPreferencesForWorktree(state, worktreeId)
+  if (isInheritedAgentLaunchPreferences(preferences)) {
+    return null
+  }
   const detectedAgentIds = readDetectedAgentsForWorktree(state, worktreeId)
   const agent = resolveDefaultAgentForNewTab({
     ...preferences,
@@ -86,10 +90,10 @@ export function resolveTerminalAgentTabShortcut({
     return { actionId: null, agent: null }
   }
   const { actionId, agent } = action
-  return actionId === 'tab.newAgent' && !agent
+  return actionId === 'tab.newAgent'
     ? {
         actionId,
-        agent,
+        agent: null,
         pendingAgent: resolveDefaultAgentForWorktreeNewTab(useAppStore.getState, activeWorktreeId)
       }
     : { actionId, agent }
