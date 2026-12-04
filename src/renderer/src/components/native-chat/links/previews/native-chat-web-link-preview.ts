@@ -7,7 +7,8 @@ import {
 import { createHoverPreviewCache } from './native-chat-hover-preview-cache'
 
 const previews = createHoverPreviewCache<LinkPreview>({
-  freshMs: 10 * 60_000,
+  // Main owns freshness, including browser sign-in and rendered-page changes.
+  freshMs: 0,
   maxEntries: 200,
   // Preview images are kept as data URLs; bound their total, not just their count.
   budget: { maxBytes: 20 * 1024 * 1024, sizeOf: linkPreviewSize }
@@ -51,15 +52,17 @@ async function fetchWebLinkPreview(
   url: string,
   runtimeEnvironmentId: string | null
 ): Promise<LinkPreview | null> {
-  // A chat on a runtime environment previews from that host, like its GitHub lookups.
-  const result = runtimeEnvironmentId
-    ? await callRuntimeRpc<LinkPreviewResult>(
-        { kind: 'environment', environmentId: runtimeEnvironmentId },
-        'linkPreview.get',
-        { url },
-        { timeoutMs: 15_000 }
-      )
-    : await window.api.linkPreview.get({ url })
+  // Desktop browser credentials stay here, even when the chat belongs to a remote host.
+  const local = await window.api.linkPreview.get({ url }).catch(() => null)
+  if (local?.kind === 'page' || !runtimeEnvironmentId) {
+    return local?.kind === 'page' ? local.preview : null
+  }
+  const result = await callRuntimeRpc<LinkPreviewResult>(
+    { kind: 'environment', environmentId: runtimeEnvironmentId },
+    'linkPreview.get',
+    { url },
+    { timeoutMs: 15_000 }
+  )
   return result.kind === 'page' ? result.preview : null
 }
 

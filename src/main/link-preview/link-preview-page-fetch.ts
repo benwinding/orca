@@ -1,6 +1,7 @@
 import http from 'node:http'
 import https from 'node:https'
 import type { LookupFunction } from 'node:net'
+import { waitForPromiseWithSignal } from '../../shared/concurrency/abort-signal-reason'
 import { guardedLookup, linkPreviewTarget } from './link-preview-address-guard'
 
 const MAX_REDIRECTS = 4
@@ -23,20 +24,32 @@ export type LinkPreviewResourceRequest = {
   maxBytes: number
   signal: AbortSignal
   lookup?: LookupFunction
+  userAgent?: string
+  credentials?: {
+    origin: string
+    getCookieHeader: (url: string) => Promise<string>
+  }
 }
 
 type Hop =
   | { kind: 'redirect'; location: string }
   | { kind: 'resource'; resource: LinkPreviewResource }
 
-/** GET without cookies or proxy (the guard must see the real peer), re-guarding every redirect hop. */
+/** Direct GET (the guard must see the real peer), re-guarding every redirect hop. */
 export async function fetchLinkPreviewResource(
   target: string,
   request: LinkPreviewResourceRequest
 ): Promise<LinkPreviewResource | null> {
   let url = linkPreviewTarget(target)
   for (let redirects = 0; url; redirects++) {
-    const hop = await requestOnce(url, request)
+    const cookie =
+      request.credentials?.origin === url.origin
+        ? await waitForPromiseWithSignal(
+            request.credentials.getCookieHeader(url.href),
+            request.signal
+          )
+        : ''
+    const hop = await requestOnce(url, request, cookie)
     if (hop?.kind !== 'redirect') {
       return hop?.resource ?? null
     }
@@ -45,7 +58,11 @@ export async function fetchLinkPreviewResource(
   return null
 }
 
-function requestOnce(url: URL, request: LinkPreviewResourceRequest): Promise<Hop | null> {
+function requestOnce(
+  url: URL,
+  request: LinkPreviewResourceRequest,
+  cookie: string
+): Promise<Hop | null> {
   return new Promise((resolve) => {
     let settled = false
     const settle = (hop: Hop | null): void => {
@@ -63,7 +80,8 @@ function requestOnce(url: URL, request: LinkPreviewResourceRequest): Promise<Hop
         signal: request.signal,
         headers: {
           accept: request.kind === 'page' ? 'text/html' : 'image/*',
-          'user-agent': USER_AGENT
+          'user-agent': request.userAgent ?? USER_AGENT,
+          ...(cookie ? { cookie } : {})
         }
       },
       (response) => {

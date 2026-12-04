@@ -3,7 +3,7 @@ import { useTranslate } from '@/i18n/use-translate'
 import { loadWebLinkPreview, readCachedWebLinkPreview } from './native-chat-web-link-preview'
 import { useNativeChatHoverPreview } from './use-native-chat-hover-preview'
 
-/** Title, description and image a page declares about itself, fetched by the chat's host. */
+/** Title, description and image a page declares about itself. */
 export function NativeChatWebPeekBody({
   url,
   runtimeEnvironmentId

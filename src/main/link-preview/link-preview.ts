@@ -3,7 +3,11 @@ import {
   type LinkPreviewRequest,
   type LinkPreviewResult
 } from '../../shared/browser/link-preview'
-import { fetchLinkPreviewResource } from './link-preview-page-fetch'
+import {
+  fetchLinkPreviewResource,
+  type LinkPreviewResource,
+  type LinkPreviewResourceRequest
+} from './link-preview-page-fetch'
 import { decodeHtmlBody, readLinkPreviewMetadata } from './link-preview-page-metadata'
 
 const DEADLINE_MS = 5_000
@@ -26,6 +30,11 @@ const FAVICON_TYPES = new Set([
 ])
 const UNAVAILABLE: LinkPreviewResult = { kind: 'unavailable' }
 
+export type LinkPreviewContext = Pick<LinkPreviewResourceRequest, 'credentials' | 'userAgent'> & {
+  cacheScope: string
+  page?: LinkPreviewResource
+}
+
 type CacheEntry = { promise: Promise<LinkPreviewResult>; expiresAt: number; bytes: number }
 const cache = new Map<string, CacheEntry>()
 let cacheBytes = 0
@@ -46,11 +55,15 @@ function evictOldest(keep: string): void {
 }
 
 /** Never throws; blocked, failed and title-less pages are all `unavailable`. */
-export function getLinkPreview(request: LinkPreviewRequest): Promise<LinkPreviewResult> {
-  const key = cacheKey(request.url)
-  if (!key) {
+export function getLinkPreview(
+  request: LinkPreviewRequest,
+  context?: LinkPreviewContext
+): Promise<LinkPreviewResult> {
+  const url = cacheKey(request.url)
+  if (!url) {
     return Promise.resolve(UNAVAILABLE)
   }
+  const key = `${context?.cacheScope ?? 'anonymous'}\0${url}`
   const now = Date.now()
   const cached = cache.get(key)
   if (cached && cached.expiresAt > now) {
@@ -58,7 +71,7 @@ export function getLinkPreview(request: LinkPreviewRequest): Promise<LinkPreview
   }
   removeCacheEntry(key)
   const entry: CacheEntry = {
-    promise: loadLinkPreview(key)
+    promise: loadLinkPreview(url, context)
       .catch(() => UNAVAILABLE)
       .then((result) => {
         entry.expiresAt = Date.now() + (result.kind === 'page' ? PAGE_TTL_MS : UNAVAILABLE_TTL_MS)
@@ -90,26 +103,40 @@ function cacheKey(raw: string): string | null {
   }
 }
 
-async function loadLinkPreview(url: string): Promise<LinkPreviewResult> {
+async function loadLinkPreview(
+  url: string,
+  context?: LinkPreviewContext
+): Promise<LinkPreviewResult> {
   const signal = AbortSignal.timeout(DEADLINE_MS)
-  const page = await fetchLinkPreviewResource(url, {
-    kind: 'page',
-    mimeTypes: PAGE_TYPES,
-    maxBytes: MAX_PAGE_BYTES,
-    signal
-  })
+  const page =
+    context?.page ??
+    (await fetchLinkPreviewResource(url, {
+      kind: 'page',
+      mimeTypes: PAGE_TYPES,
+      maxBytes: MAX_PAGE_BYTES,
+      signal,
+      credentials: context?.credentials,
+      userAgent: context?.userAgent
+    }))
   if (!page) {
     return UNAVAILABLE
   }
   const metadata = readLinkPreviewMetadata(decodeHtmlBody(page.body, page.contentType), page.url)
+  if (
+    page.url.hostname.endsWith('.cloudflareaccess.com') ||
+    page.url.pathname.startsWith('/cdn-cgi/access/login') ||
+    (page.url.href !== url && /\/(?:login|log-in|signin|sign-in)(?:\/|$)/i.test(page.url.pathname))
+  ) {
+    return UNAVAILABLE
+  }
   if (!metadata.title && !metadata.description) {
     return UNAVAILABLE
   }
   const [imageDataUrl, faviconDataUrl] = await Promise.all([
     metadata.imageUrl
-      ? fetchImageDataUrl(metadata.imageUrl, IMAGE_TYPES, MAX_IMAGE_BYTES, signal)
+      ? fetchImageDataUrl(metadata.imageUrl, IMAGE_TYPES, MAX_IMAGE_BYTES, signal, context)
       : null,
-    fetchFaviconDataUrl(metadata.iconHref, page.url, signal)
+    fetchFaviconDataUrl(metadata.iconHref, page.url, signal, context)
   ])
   return {
     kind: 'page',
@@ -127,7 +154,8 @@ async function loadLinkPreview(url: string): Promise<LinkPreviewResult> {
 function fetchFaviconDataUrl(
   href: string,
   pageUrl: URL,
-  signal: AbortSignal
+  signal: AbortSignal,
+  context?: LinkPreviewContext
 ): Promise<string | null> {
   const inline = /^data:([^;,]+)[;,]/i.exec(href)
   if (inline) {
@@ -141,16 +169,24 @@ function fetchFaviconDataUrl(
   } catch {
     return Promise.resolve(null)
   }
-  return fetchImageDataUrl(iconUrl, FAVICON_TYPES, MAX_FAVICON_BYTES, signal)
+  return fetchImageDataUrl(iconUrl, FAVICON_TYPES, MAX_FAVICON_BYTES, signal, context)
 }
 
 async function fetchImageDataUrl(
   url: string,
   mimeTypes: ReadonlySet<string>,
   maxBytes: number,
-  signal: AbortSignal
+  signal: AbortSignal,
+  context?: LinkPreviewContext
 ): Promise<string | null> {
-  const image = await fetchLinkPreviewResource(url, { kind: 'image', mimeTypes, maxBytes, signal })
+  const image = await fetchLinkPreviewResource(url, {
+    kind: 'image',
+    mimeTypes,
+    maxBytes,
+    signal,
+    credentials: context?.credentials,
+    userAgent: context?.userAgent
+  })
   return image && image.body.length > 0
     ? `data:${image.mimeType};base64,${image.body.toString('base64')}`
     : null
