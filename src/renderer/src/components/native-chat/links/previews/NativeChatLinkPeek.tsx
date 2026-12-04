@@ -44,9 +44,11 @@ export function NativeChatLinkPeek({
     const webUrl = webPreviews ? previewableWebUrl(href) : null
     const webBody = webUrl ? (
       <NativeChatWebPeekBody
-        key={webUrl}
+        key={JSON.stringify([webUrl, webPreviews])}
         url={webUrl}
         runtimeEnvironmentId={webPreviews?.runtimeEnvironmentId ?? null}
+        worktreeId={webPreviews?.worktreeId}
+        hostId={webPreviews?.hostId}
       />
     ) : null
     const github = href ? resolveGitHubPeekLink(githubRepo, href) : null

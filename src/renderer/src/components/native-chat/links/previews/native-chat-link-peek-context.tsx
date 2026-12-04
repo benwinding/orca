@@ -15,7 +15,11 @@ export type NativeChatLinkPeek = {
    *  leaves those links to the web preview. */
   githubRoutingAuthorityKey: HostAuthorityKey | null
   /** Null while web link previews are turned off. */
-  webPreviews: { runtimeEnvironmentId: string | null } | null
+  webPreviews: {
+    runtimeEnvironmentId: string | null
+    worktreeId?: string
+    hostId?: ExecutionHostId
+  } | null
 }
 
 export const NativeChatLinkPeekContext = createContext<NativeChatLinkPeek>({
@@ -43,6 +47,7 @@ export function NativeChatLinkPeekProvider({
     (state) => state.settings?.nativeChatLinkPreviews !== false
   )
   const runtimeEnvironmentId = fileLinkContext?.runtimeEnvironmentId ?? null
+  const worktreeId = fileLinkContext?.worktreeId
   const githubRoutingAuthorityKey = useAppStore((state) => {
     const match = fileLinkContext
       ? resolveOwnerOrLocal(state, { workspaceId: fileLinkContext.worktreeId, hostId })
@@ -53,9 +58,16 @@ export function NativeChatLinkPeekProvider({
     () => ({
       githubRepo,
       githubRoutingAuthorityKey,
-      webPreviews: webPreviewsEnabled ? { runtimeEnvironmentId } : null
+      webPreviews: webPreviewsEnabled ? { runtimeEnvironmentId, worktreeId, hostId } : null
     }),
-    [githubRepo, githubRoutingAuthorityKey, runtimeEnvironmentId, webPreviewsEnabled]
+    [
+      githubRepo,
+      githubRoutingAuthorityKey,
+      runtimeEnvironmentId,
+      webPreviewsEnabled,
+      worktreeId,
+      hostId
+    ]
   )
   return (
     <NativeChatLinkPeekContext.Provider value={value}>

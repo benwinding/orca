@@ -65,6 +65,20 @@ it('sends URL-scoped cookies on same-origin hops but never to redirected or embe
       { host: `other.test:${port}`, path: '/end', cookie: undefined },
       { host: `other.test:${port}`, path: '/image', cookie: undefined }
     ])
+    received.length = 0
+    await expect(
+      fetchLinkPreviewResource(`${origin}/start`, {
+        ...options,
+        beforeRequest: async (url) => {
+          if (new URL(url).pathname === '/private/page') {
+            throw new Error('Proxy route required')
+          }
+        }
+      })
+    ).rejects.toThrow('Proxy route required')
+    expect(received).toEqual([
+      { host: `signed-in.test:${port}`, path: '/start', cookie: 'session=secret' }
+    ])
   } finally {
     server.closeAllConnections()
     await new Promise<void>((resolve, reject) =>

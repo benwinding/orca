@@ -7,6 +7,7 @@ const UNAVAILABLE: LinkPreviewResult = { kind: 'unavailable' }
 export function createWebLinkPreviewApi(): PreloadApi['linkPreview'] {
   return {
     get: (request) =>
-      callRuntimeResult<LinkPreviewResult>('linkPreview.get', request).catch(() => UNAVAILABLE)
+      callRuntimeResult<LinkPreviewResult>('linkPreview.get', request).catch(() => UNAVAILABLE),
+    onSessionChanged: () => () => {}
   }
 }

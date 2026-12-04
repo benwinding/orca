@@ -29,7 +29,10 @@ const FAVICON_TYPES = new Set([
 ])
 const UNAVAILABLE: LinkPreviewResult = { kind: 'unavailable' }
 
-export type LinkPreviewContext = Pick<LinkPreviewResourceRequest, 'credentials' | 'userAgent'> & {
+export type LinkPreviewContext = Pick<
+  LinkPreviewResourceRequest,
+  'credentials' | 'userAgent' | 'beforeRequest'
+> & {
   cacheScope: string
 }
 
@@ -111,6 +114,7 @@ async function loadLinkPreview(
     mimeTypes: PAGE_TYPES,
     maxBytes: MAX_PAGE_BYTES,
     signal,
+    beforeRequest: context?.beforeRequest,
     credentials: context?.credentials,
     userAgent: context?.userAgent
   })
@@ -173,9 +177,10 @@ async function fetchImageDataUrl(
     mimeTypes,
     maxBytes,
     signal,
+    beforeRequest: context?.beforeRequest,
     credentials: context?.credentials,
     userAgent: context?.userAgent
-  })
+  }).catch(() => null)
   return image && image.body.length > 0
     ? `data:${image.mimeType};base64,${image.body.toString('base64')}`
     : null

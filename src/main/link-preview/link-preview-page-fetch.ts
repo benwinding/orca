@@ -25,6 +25,7 @@ export type LinkPreviewResourceRequest = {
   signal: AbortSignal
   lookup?: LookupFunction
   userAgent?: string
+  beforeRequest?: (url: string) => Promise<void>
   credentials?: {
     origin: string
     getCookieHeader: (url: string) => Promise<string>
@@ -42,6 +43,9 @@ export async function fetchLinkPreviewResource(
 ): Promise<LinkPreviewResource | null> {
   let url = linkPreviewTarget(target)
   for (let redirects = 0; url; redirects++) {
+    if (request.beforeRequest) {
+      await waitForPromiseWithSignal(request.beforeRequest(url.href), request.signal)
+    }
     const cookie =
       request.credentials?.origin === url.origin
         ? await waitForPromiseWithSignal(

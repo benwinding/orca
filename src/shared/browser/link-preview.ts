@@ -10,7 +10,7 @@ export type LinkPreview = {
   faviconDataUrl: string | null
 }
 
-export type LinkPreviewRequest = { url: string }
+export type LinkPreviewRequest = { url: string; browserProfileId?: string | null }
 
 /** `unavailable` covers blocked addresses, non-HTML responses, timeouts and pages with no title. */
 export type LinkPreviewResult = { kind: 'page'; preview: LinkPreview } | { kind: 'unavailable' }

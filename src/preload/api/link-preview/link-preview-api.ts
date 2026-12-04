@@ -2,4 +2,5 @@ import type { LinkPreviewRequest, LinkPreviewResult } from '../../../shared/brow
 
 export type LinkPreviewApi = {
   get: (request: LinkPreviewRequest) => Promise<LinkPreviewResult>
+  onSessionChanged: (callback: () => void) => () => void
 }

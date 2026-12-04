@@ -1,18 +1,6 @@
 import { callRuntimeRpc } from '@/runtime/rpc/calls/runtime-rpc-call'
-import {
-  linkPreviewSize,
-  type LinkPreview,
-  type LinkPreviewResult
-} from '../../../../../../shared/browser/link-preview'
-import { createHoverPreviewCache } from './native-chat-hover-preview-cache'
-
-const previews = createHoverPreviewCache<LinkPreview>({
-  // Main owns freshness, including browser sign-in changes.
-  freshMs: 0,
-  maxEntries: 200,
-  // Preview images are kept as data URLs; bound their total, not just their count.
-  budget: { maxBytes: 20 * 1024 * 1024, sizeOf: linkPreviewSize }
-})
+import type { LinkPreview, LinkPreviewResult } from '../../../../../../shared/browser/link-preview'
+import type { WebLinkPreviewTarget } from './native-chat-web-link-preview-target'
 
 // Hosts only reachable on the user's own network never get a card; main refuses them anyway.
 const PRIVATE_SUFFIXES = ['.localhost', '.local', '.internal', '.lan', '.home.arpa']
@@ -44,40 +32,23 @@ export function previewableWebUrl(href: string | undefined): string | null {
   return url.toString()
 }
 
-function cacheKey(url: string, runtimeEnvironmentId: string | null): string {
-  return `${runtimeEnvironmentId ?? 'local'}:${url}`
-}
-
-async function fetchWebLinkPreview(
+export async function loadWebLinkPreview(
   url: string,
-  runtimeEnvironmentId: string | null
+  target: WebLinkPreviewTarget
 ): Promise<LinkPreview | null> {
-  // Desktop browser credentials stay here, even when the chat belongs to a remote host.
-  const local = await window.api.linkPreview.get({ url }).catch(() => null)
-  if (local?.kind === 'page' || !runtimeEnvironmentId) {
-    return local?.kind === 'page' ? local.preview : null
+  if (target.kind === 'unavailable') {
+    return null
   }
-  const result = await callRuntimeRpc<LinkPreviewResult>(
-    { kind: 'environment', environmentId: runtimeEnvironmentId },
-    'linkPreview.get',
-    { url },
-    { timeoutMs: 15_000 }
-  )
+  const result =
+    target.kind === 'desktop'
+      ? await window.api.linkPreview.get({ url, browserProfileId: target.profileId })
+      : target.environmentId
+        ? await callRuntimeRpc<LinkPreviewResult>(
+            { kind: 'environment', environmentId: target.environmentId },
+            'linkPreview.get',
+            { url },
+            { timeoutMs: 15_000 }
+          )
+        : await window.api.linkPreview.get({ url })
   return result.kind === 'page' ? result.preview : null
-}
-
-export function readCachedWebLinkPreview(
-  url: string,
-  runtimeEnvironmentId: string | null
-): LinkPreview | null {
-  return previews.read(cacheKey(url, runtimeEnvironmentId))
-}
-
-export function loadWebLinkPreview(
-  url: string,
-  runtimeEnvironmentId: string | null
-): Promise<LinkPreview | null> {
-  return previews.load(cacheKey(url, runtimeEnvironmentId), () =>
-    fetchWebLinkPreview(url, runtimeEnvironmentId)
-  )
 }

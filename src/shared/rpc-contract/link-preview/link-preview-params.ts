@@ -4,6 +4,7 @@ import { requiredString } from '../rpc-param-primitives'
 
 export const LinkPreviewGetParams = lazyZodSchema(() =>
   z.object({
-    url: requiredString('Missing url')
+    url: requiredString('Missing url'),
+    browserProfileId: z.string().min(1).nullable().optional()
   })
 )
